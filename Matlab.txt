@@ -1,0 +1,287 @@
+classdef NumericalMethodApp < matlab.apps.AppBase
+    properties (Access = public)
+        UIFigure
+        TabGroup
+        RootTab
+        MatrixTab
+        % Root UI
+        FunctionEdit; MethodDropDown;  PresetDropDown; SolveButton; ClearRootBtn;
+        UITable; UIAxes; RootLabel; InputGuideLabel;
+        xlField; xuField; dxField; x0Field; x1Field;
+        % Matrix UI
+        MatrixA; MatrixB; MatrixResTable;
+        RowA; ColA; ColB; % Matrix B Column Input
+        ColBLabel; % Label para sa ColB
+        MatrixOpDropDown; ComputeMatrixBtn; LabelB; MatrixResultLabel;
+    end
+    
+    methods (Access = private)
+        
+        function f = getFunction(~, expr)
+            if isempty(expr)
+                error('Equation is empty.');
+            end
+            expr = lower(expr);
+            expr = strrep(expr, ' ', '');
+            % 1. EXPONENTIALS FIX
+            expr = regexprep(expr, 'e\^\((.*?)\)', 'exp($1)');
+            expr = regexprep(expr, 'e\^([0-9\.\*]*x)', 'exp($1)');
+            expr = regexprep(expr, 'e\^(\d+)', 'exp($1)');
+            % 2. AUTO MULTIPLICATION
+            expr = regexprep(expr, '(\d)(x)', '$1*$2');
+            expr = regexprep(expr, '(x)(\d)', '$1*$2');
+            expr = regexprep(expr, '(\))(x)', '$1*$2');
+            expr = regexprep(expr, '(x)(\()', '$1*$2');
+            expr = regexprep(expr, '(\))(\()', '$1*$2');
+            expr = regexprep(expr, '(\d)(\()', '$1*$2');
+            expr = regexprep(expr, '(\))(\d)', '$1*$2');
+            expr = regexprep(expr, '(\))(pi)', '$1*$2');
+            expr = regexprep(expr, '(pi)(x)', '$1*$2');
+            expr = regexprep(expr, '(\d)(pi)', '$1*$2');
+            expr = regexprep(expr, '(\d)(e)', '$1*$2');
+            expr = regexprep(expr, '(\d|x|pi)(sin|cos|tan|log|ln|sqrt|exp|abs|asin|acos|atan)', '$1*$2');
+            % 3. STANDARD MATH FUNCTIONS
+            expr = regexprep(expr, 'sin(?!h)(x\b|\b)', 'sin'); 
+            expr = regexprep(expr, 'cos(?!h)(x\b|\b)', 'cos');
+            expr = regexprep(expr, 'tan(?!h)(x\b|\b)', 'tan');
+            expr = regexprep(expr, '(sin|cos|tan|log|sqrt|abs|asin|acos|atan|sinh|cosh|tanh)x', '$1(x)');
+            expr = regexprep(expr, 'ln\(', 'log(');
+            expr = regexprep(expr, 'lnx', 'log(x)');
+            expr = regexprep(expr, 'log10x', 'log10(x)');
+            % 4. VECTORIZATION
+            expr = regexprep(expr, '(?<!\.)\^', '.^');
+            expr = regexprep(expr, '(?<!\.)\*', '.*');
+            expr = regexprep(expr, '(?<!\.)\/', './');
+            % 5. CREATE & VECTOR TEST
+            try
+                func_str = ['@(x) ' expr];
+                f = str2func(func_str);
+                testValue = f([1, 2]);
+                if ~isnumeric(testValue)
+                    error('Result is not numeric.');
+                end
+            catch
+                error(['Invalid equation format: ', expr]);
+            end
+        end
+        
+        function clearRootFields(app)
+            app.FunctionEdit.Value = ''; 
+            app.xlField.Value = '0'; app.xuField.Value = '0';
+            app.dxField.Value = '0'; app.x0Field.Value = '0';
+            app.x1Field.Value = '0';
+            app.UITable.Data = [];
+            cla(app.UIAxes);
+            app.RootLabel.Text = 'Root =';
+        end
+        
+        function loadPreset(app)
+            switch app.PresetDropDown.Value 
+                case 'Polynomial: x^3 - x - 2', app.FunctionEdit.Value = 'x^3 - x - 2';
+                case 'Trigonometric: sin(x) - 0.5', app.FunctionEdit.Value = 'sin(x) - 0.5';
+                case 'Exponential: exp(-x) - x', app.FunctionEdit.Value = 'exp(-x) - x';
+                case 'Logarithmic: log(x) + x - 3', app.FunctionEdit.Value = 'log(x) + x - 3';
+            end
+        end
+        
+        function updateInputs(app)
+            method = app.MethodDropDown.Value;
+            app.xlField.Visible='off'; app.xuField.Visible='off'; app.dxField.Visible='off';
+            app.x0Field.Visible='off'; app.x1Field.Visible='off';
+            switch method
+                case 'Incremental'
+                    app.xlField.Visible='on'; app.dxField.Visible='on';
+                    app.InputGuideLabel.Text = 'Input: xl (start), Δx';
+                case {'Bisection', 'False Position'}
+                    app.xlField.Visible='on'; app.xuField.Visible='on';
+                    app.InputGuideLabel.Text = 'Input: xl, xu';
+                case 'Newton'
+                    app.x0Field.Visible='on';
+                    app.InputGuideLabel.Text = 'Input: xi';
+                case 'Secant'
+                    app.x0Field.Visible='on'; app.x1Field.Visible='on';
+                    app.InputGuideLabel.Text = 'Input: xi-1, xi';
+            end
+        end
+        
+        function updateMatrixUI(app)
+            if strcmp(app.MatrixOpDropDown.Value, 'Multiply (A*B)')
+                app.ColB.Visible = 'on'; app.ColBLabel.Visible = 'on';
+            else
+                app.ColB.Visible = 'off'; app.ColBLabel.Visible = 'off';
+            end
+        end
+        
+        function Solve(app)
+            if isempty(app.FunctionEdit.Value), uialert(app.UIFigure, 'Please input an equation first.', 'Input Missing'); return; end
+            root = NaN; 
+            try
+                f = app.getFunction(app.FunctionEdit.Value);
+                method = app.MethodDropDown.Value;
+                xl = str2double(app.xlField.Value); xu = str2double(app.xuField.Value);
+                dx = str2double(app.dxField.Value); x0 = str2double(app.x0Field.Value);
+                x1 = str2double(app.x1Field.Value); maxIter = 100;
+                switch method
+                    case 'Incremental'
+                        data = cell(maxIter,8);
+                        for i=1:maxIter
+                            xu_new = xl + dx; fxl = f(xl); fxu = f(xu_new); res = fxl*fxu;
+                            if res > 0, rem = 'Go to the next interval'; else, rem = 'revert back to xl & consider smaller interval'; end
+                            data(i,:) = {i, xl, dx, xu_new, fxl, fxu, res, rem};
+                            if res <= 0, root = (xl + xu_new)/2; break; end
+                            xl = xu_new;
+                        end
+                        app.UITable.ColumnName = {'Iter','xl','dx','xu','f(xl)','f(xu)','f(xl)f(xu)','Remark'};
+                    case 'Bisection'
+                        data = cell(maxIter,9); xr_old = 0;
+                        for i=1:maxIter
+                            xr = (xl + xu)/2; fxl = f(xl); fxr = f(xr); res = fxl*fxr;
+                            Ea = 'None'; if i > 1, Ea = abs((xr-xr_old)/xr)*100; end
+                            if res > 0, rem = '2nd subinterval'; else, rem = '1st subinterval'; end
+                            data(i,:) = {i, xl, xr, xu, fxl, fxr, Ea, res, rem};
+                            if res < 0, xu = xr; else, xl = xr; end
+                            if ~ischar(Ea) && Ea < 1e-6, break; end
+                            xr_old = xr;
+                        end
+                        root = xr;
+                        app.UITable.ColumnName = {'Iter','xl','xr','xu','f(xl)','f(xr)','Ea','f(xl)f(xr)','Remark'};
+                    case 'False Position'
+                        data = cell(maxIter,9); xr_old = 0;
+                        for i=1:maxIter
+                            fxl = f(xl); fxu = f(xu); xr = xu - (fxu*(xl-xu))/(fxl-fxu); fxr = f(xr);
+                            Ea = 'None'; if i > 1, Ea = abs((xr-xr_old)/xr)*100; end
+                            res = fxl*fxr;
+                            if res < 0, cond = '<0 | xu = xr'; else, cond = '>0 | xl = xr'; end
+                            data(i,:) = {i, xl, xu, xr, Ea, fxl, fxu, fxr, cond};
+                            if res < 0, xu = xr; else, xl = xr; end
+                            if ~ischar(Ea) && Ea < 1e-6, break; end
+                            xr_old = xr;
+                        end
+                        root = xr;
+                        app.UITable.ColumnName = {'Iter','xl','xu','xr','Ea','f(xl)','f(xu)','f(xr)','f(xl)f(xr)'};
+                    case 'Newton'
+                        data = cell(maxIter,5); h = 1e-6; xi = x0;
+                        for i=1:maxIter
+                            fx = f(xi); dfx = (f(xi+h)-f(xi-h))/(2*h);
+                            if abs(dfx) < 1e-12, break; end 
+                            x_new = xi - fx/dfx;
+                            Ea = 'None'; if i > 1, Ea = abs((x_new-xi)/x_new)*100; end
+                            data(i,:) = {i, xi, Ea, fx, dfx};
+                            if ~ischar(Ea) && Ea < 1e-6, break; end
+                            xi = x_new;
+                        end
+                        root = xi;
+                        app.UITable.ColumnName = {'Iter','xi','Ea','f(x)','f''(x)'};
+                    case 'Secant'
+                        data = cell(maxIter,8); x2 = x1; 
+                        for i=1:maxIter
+                            fx0 = f(x0); fx1 = f(x1);
+                            if abs(fx1-fx0) < 1e-12, break; end 
+                            x2 = x1 - fx1*(x1-x0)/(fx1-fx0);
+                            Ea = 'None'; if i > 1, Ea = abs((x2-x1)/x2)*100; end
+                            data(i,:) = {i, x0, x1, x2, Ea, fx0, fx1, f(x2)};
+                            if ~ischar(Ea) && Ea < 1e-6, break; end
+                            x0 = x1; x1 = x2;
+                        end
+                        root = x2;
+                        app.UITable.ColumnName = {'Iter','xi-1','xi','xi+1','Ea','f(xi-1)','f(xi)','f(xi+1)'};
+                end
+                app.UITable.Data = data(1:i,:);
+                if isnan(root) || isinf(root), app.RootLabel.Text = 'Root = Not Found';
+                else
+                    app.RootLabel.Text = ['Root = ', num2str(root)];
+                    x_p = linspace(root-5, root+5, 300); y_p = real(f(x_p));
+                    plot(app.UIAxes, x_p, y_p, 'LineWidth', 1.5); grid(app.UIAxes, 'on'); hold(app.UIAxes, 'on'); 
+                    plot(app.UIAxes, root, f(root), 'ro', 'MarkerFaceColor', 'r'); hold(app.UIAxes, 'off');
+                    drawnow;
+                end
+            catch ME, uialert(app.UIFigure, ME.message, 'Error'); end
+        end
+        
+        function clearMatrixData(app)
+            app.MatrixA.Visible = 'off'; app.MatrixB.Visible = 'off';
+            app.MatrixResTable.Visible = 'off'; app.MatrixResultLabel.Visible = 'off';
+            app.LabelB.Visible = 'off'; app.MatrixResTable.Data = [];
+        end
+        
+        function generateMatrices(app)
+            rowsA = app.RowA.Value; colsA = app.ColA.Value; colsB = app.ColB.Value;
+            app.MatrixA.Visible = 'on'; app.MatrixA.Data = zeros(rowsA, colsA);
+            op = app.MatrixOpDropDown.Value;
+            if contains(op, 'Addition'), app.MatrixB.Visible = 'on'; app.LabelB.Text = '(Matrix B matches A)'; app.MatrixB.Data = zeros(rowsA, colsA);
+            elseif contains(op, 'Equation'), app.MatrixB.Visible = 'on'; app.LabelB.Text = sprintf('(Matrix B Vector: %d rows, 1 col)', rowsA); app.MatrixB.Data = zeros(rowsA, 1);
+            elseif contains(op, 'Multiply'), app.MatrixB.Visible = 'on'; app.LabelB.Text = sprintf('(Matrix B: %d rows to match A)', colsA); app.MatrixB.Data = zeros(colsA, colsB); 
+            else, app.MatrixB.Visible = 'off'; end
+            app.MatrixResTable.Visible = 'on'; app.MatrixResultLabel.Visible = 'on';
+        end
+        
+        function computeMatrix(app)
+            try
+                A = double(app.MatrixA.Data); op = app.MatrixOpDropDown.Value;
+                if contains(op, 'Addition'), res = A + double(app.MatrixB.Data);
+                elseif contains(op, 'Multiply'), res = A * double(app.MatrixB.Data);
+                elseif contains(op, 'Equation'), res = A \ double(app.MatrixB.Data);
+                elseif contains(op, 'Inverse'), res = inv(A);
+                elseif contains(op, 'Determinant'), res = det(A);
+                elseif contains(op, 'Transpose'), res = A';
+                elseif contains(op, 'Adjoint'), res = adjoint(sym(A));
+                elseif contains(op, 'Power'), res = A^2;
+                end
+                app.MatrixResTable.Data = double(res);
+            catch ME, uialert(app.UIFigure, ME.message, 'Matrix Error'); end
+        end
+    end
+    
+    methods (Access = public)
+        function app = NumericalMethodApp 
+            pinkBG = [1.0 0.85 0.9];
+            btnPink = [1.0 0.5 0.75];
+            
+            app.UIFigure = uifigure('Name', 'Numerical Methods Solver', 'Position', [100 100 1000 650], 'Color', pinkBG);
+            app.TabGroup = uitabgroup(app.UIFigure, 'Position', [0 0 1000 650]);
+            
+            % --- ROOT SOLVER TAB ---
+            app.RootTab = uitab(app.TabGroup, 'Title', 'Root Solver', 'BackgroundColor', pinkBG);
+            p1 = uipanel(app.RootTab, 'Title', 'Control Panel', 'Position', [20 380 460 240], 'BackgroundColor', pinkBG);
+            uilabel(p1, 'Text', 'Presets:', 'Position', [10 185 80 22], 'BackgroundColor', pinkBG);
+            app.PresetDropDown = uidropdown(p1, 'Position', [100 185 330 22], 'Items', {'Manual Input', 'Polynomial: x^3 - x - 2', 'Trigonometric: sin(x) - 0.5', 'Exponential: exp(-x) - x', 'Logarithmic: log(x) + x - 3'}, 'ValueChangedFcn', @(s,e) app.loadPreset());
+            uilabel(p1, 'Text', 'Function f(x):', 'Position', [10 150 80 22], 'FontWeight', 'bold', 'BackgroundColor', pinkBG);
+            app.FunctionEdit = uieditfield(p1, 'text', 'Position', [100 150 330 25]);
+            uilabel(p1, 'Text', 'Method:', 'Position', [10 115 80 22], 'BackgroundColor', pinkBG);
+            app.MethodDropDown = uidropdown(p1, 'Position', [100 115 150 25], 'Items', {'Incremental','Bisection','False Position','Newton','Secant'}, 'ValueChangedFcn', @(s,e) app.updateInputs());
+            
+            % Updated Buttons
+            app.SolveButton = uibutton(p1, 'Text', 'SOLVE', 'Position', [270 115 75 25], 'BackgroundColor', btnPink, 'FontColor', 'w', 'FontWeight', 'bold', 'ButtonPushedFcn', @(s,e) app.Solve());
+            app.ClearRootBtn = uibutton(p1, 'Text', 'CLEAR', 'Position', [355 115 75 25], 'BackgroundColor', btnPink, 'FontColor', 'w', 'FontWeight', 'bold', 'ButtonPushedFcn', @(s,e) app.clearRootFields());
+            
+            app.InputGuideLabel = uilabel(p1, 'Text', 'Select a method to see inputs', 'Position', [10 80 420 22], 'FontAngle', 'italic', 'BackgroundColor', pinkBG);
+            app.xlField = uieditfield(p1, 'text', 'Position', [10 40 70 25], 'Value', '0', 'Visible', 'off');
+            app.xuField = uieditfield(p1, 'text', 'Position', [90 40 70 25], 'Value', '0', 'Visible', 'off');
+            app.dxField = uieditfield(p1, 'text', 'Position', [170 40 70 25], 'Value', '0', 'Visible', 'off');
+            app.x0Field = uieditfield(p1, 'text', 'Position', [250 40 70 25], 'Value', '0', 'Visible', 'off');
+            app.x1Field = uieditfield(p1, 'text', 'Position', [330 40 70 25], 'Value', '0', 'Visible', 'off');
+            app.RootLabel = uilabel(app.RootTab, 'Text', 'Root =', 'Position', [500 580 400 30], 'FontSize', 16, 'FontWeight', 'bold', 'BackgroundColor', pinkBG);
+            app.UITable = uitable(app.RootTab, 'Position', [20 20 460 340]);
+            app.UIAxes = uiaxes(app.RootTab, 'Position', [500 50 480 500], 'Color', [1 1 1]);
+            
+            % --- MATRIX TAB ---
+            app.MatrixTab = uitab(app.TabGroup, 'Title', 'Matrix Operations', 'BackgroundColor', pinkBG);
+            mPanel = uipanel(app.MatrixTab, 'Title', 'Configuration', 'Position', [20 500 960 100], 'BackgroundColor', pinkBG);
+            uilabel(mPanel, 'Text', 'Matrix A Size (R x C):', 'Position', [20 45 120 22], 'BackgroundColor', pinkBG);
+            app.RowA = uispinner(mPanel, 'Position', [140 45 50 22], 'Value', 3);
+            app.ColA = uispinner(mPanel, 'Position', [200 45 50 22], 'Value', 3);
+            app.ColBLabel = uilabel(mPanel, 'Text', 'Matrix B Cols:', 'Position', [270 45 80 22], 'Visible', 'off', 'BackgroundColor', pinkBG);
+            app.ColB = uispinner(mPanel, 'Position', [350 45 50 22], 'Value', 3, 'Visible', 'off');
+            app.MatrixOpDropDown = uidropdown(mPanel, 'Position', [420 45 150 25], 'Items', {'Addition (A+B)', 'Multiply (A*B)', 'Equation (AX=B)', 'Inverse', 'Determinant', 'Transpose', 'Adjoint', 'Power A^2'}, 'ValueChangedFcn', @(s,e) app.updateMatrixUI());
+            uibutton(mPanel, 'Text', 'Generate', 'Position', [590 45 80 25], 'ButtonPushedFcn', @(s,e) app.generateMatrices());
+            app.ComputeMatrixBtn = uibutton(mPanel, 'Text', 'COMPUTE', 'Position', [680 45 90 25], 'BackgroundColor', btnPink, 'FontColor', 'w', 'FontWeight', 'bold', 'ButtonPushedFcn', @(s,e) app.computeMatrix());
+            uibutton(mPanel, 'Text', 'Clear', 'Position', [780 45 80 25], 'ButtonPushedFcn', @(s,e) app.clearMatrixData());
+            app.LabelB = uilabel(mPanel, 'Text', '', 'Position', [20 10 400 22], 'FontAngle', 'italic', 'FontColor', [0.2 0.2 0.2], 'BackgroundColor', pinkBG);
+            app.MatrixResultLabel = uilabel(app.MatrixTab, 'Text', 'Result:', 'Position', [660 460 100 22], 'FontWeight', 'bold', 'Visible', 'off', 'BackgroundColor', pinkBG);
+            app.MatrixA = uitable(app.MatrixTab, 'Position', [20 50 300 400], 'ColumnEditable', true, 'Visible', 'off');
+            app.MatrixB = uitable(app.MatrixTab, 'Position', [340 50 300 400], 'ColumnEditable', true, 'Visible', 'off');
+            app.MatrixResTable = uitable(app.MatrixTab, 'Position', [660 50 320 400], 'Visible', 'off');
+            app.updateInputs();
+        end
+    end
+end
